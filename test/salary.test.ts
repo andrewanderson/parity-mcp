@@ -149,7 +149,13 @@ function salaryWarnings(
   ledger: ReturnType<typeof buildSalaryLedger>,
 ): typeof ledger.warnings {
   return ledger.warnings.filter((w) =>
-    ["SALARY_RECONCILIATION_MISMATCH", "SALARY_UNKNOWN_PLAYER", "UNMATCHED_DROP", "SALARY_MISSING_EVENT_ACTOR"].includes(w.code),
+    [
+      "SALARY_RECONCILIATION_MISMATCH",
+      "SALARY_UNKNOWN_PLAYER",
+      "UNMATCHED_DROP",
+      "DROP_WITHOUT_PASS",
+      "SALARY_MISSING_EVENT_ACTOR",
+    ].includes(w.code),
   );
 }
 
@@ -259,6 +265,135 @@ describe("buildSalaryLedger: synthetic points", () => {
     expect(totalFor(ledger, "Ann")).toBe(0);
     expect(totalFor(ledger, "Bo")).toBe(5500);
     expect(salaryWarnings(ledger)).toEqual([]);
+  });
+
+  it("a drop right after a DEFENSE docks the blocker the threw-drop and the dropper the drop", () => {
+    // A blocked disc is then dropped by the defender who would catch it: the
+    // live API docks the blocker -1,000 (the threw-drop provider is the
+    // preceding event's actor, whatever its type) and the dropper -4,000.
+    const payload = syntheticPayload(
+      [
+        {
+          offense: ["Ann", "Bo"],
+          defense: ["Zed", "Dee"],
+          events: [
+            { type: "DEFENSE", firstActor: "Zed", secondActor: null },
+            { type: "DROP", firstActor: "Bo", secondActor: null },
+          ],
+        },
+      ],
+      { Ann: statLine(0), Bo: statLine(-4000), Zed: statLine(7000), Dee: statLine(0) },
+    );
+    const ledger = buildSalaryLedger(payload);
+    expect(salariesFor(ledger, 1, "Zed").components.map((c) => [c.ruleName, c.amount])).toEqual([
+      ["DEFENSE", 8000],
+      ["THREW_DROP", -1000],
+    ]);
+    expect(salariesFor(ledger, 1, "Bo").components.map((c) => [c.ruleName, c.amount])).toEqual([
+      ["DROP", -4000],
+    ]);
+    expect(totalFor(ledger, "Zed")).toBe(7000);
+    expect(totalFor(ledger, "Bo")).toBe(-4000);
+    // The drop had no pass before it, which the report flags.
+    expect(salaryWarnings(ledger)).toEqual([
+      expect.objectContaining({ code: "DROP_WITHOUT_PASS" }),
+    ]);
+  });
+
+  it("a chained drop docks the first dropper the threw-drop of the second drop", () => {
+    // A dropped pass leaves the disc on the ground; the defender picks it up
+    // and drops it again. The live API docks each dropper -4,000 and the
+    // first dropper a further -1,000 as the provider of the second drop.
+    const payload = syntheticPayload(
+      [
+        {
+          offense: ["Ann", "Bo", "Cy"],
+          defense: ["Zed", "Dee"],
+          events: [
+            { type: "PASS", firstActor: "Ann", secondActor: "Bo" },
+            { type: "DROP", firstActor: "Bo", secondActor: null },
+            { type: "DROP", firstActor: "Cy", secondActor: null },
+          ],
+        },
+      ],
+      { Ann: statLine(-1000), Bo: statLine(-5000), Cy: statLine(-4000), Zed: statLine(0), Dee: statLine(0) },
+    );
+    const ledger = buildSalaryLedger(payload);
+    expect(salariesFor(ledger, 1, "Ann").components.map((c) => [c.ruleName, c.amount])).toEqual([
+      ["THREW_DROP", -1000],
+    ]);
+    expect(salariesFor(ledger, 1, "Bo").components.map((c) => [c.ruleName, c.amount])).toEqual([
+      ["DROP", -4000],
+      ["THREW_DROP", -1000],
+    ]);
+    expect(salariesFor(ledger, 1, "Cy").components.map((c) => [c.ruleName, c.amount])).toEqual([
+      ["DROP", -4000],
+    ]);
+    expect(totalFor(ledger, "Ann")).toBe(-1000);
+    expect(totalFor(ledger, "Bo")).toBe(-5000);
+    expect(totalFor(ledger, "Cy")).toBe(-4000);
+    // Only the second drop is the anomaly: the first followed a pass to its
+    // dropper.
+    expect(salaryWarnings(ledger)).toEqual([
+      expect.objectContaining({ code: "DROP_WITHOUT_PASS" }),
+    ]);
+  });
+
+  it("a naked drop with nothing before it warns DROP_WITHOUT_PASS", () => {
+    const payload = syntheticPayload(
+      [
+        {
+          offense: ["Ann"],
+          defense: ["Bo"],
+          events: [{ type: "DROP", firstActor: "Bo", secondActor: null }],
+        },
+      ],
+      { Ann: statLine(0), Bo: statLine(-4000) },
+    );
+    const ledger = buildSalaryLedger(payload);
+    expect(totalFor(ledger, "Bo")).toBe(-4000);
+    const warnings = salaryWarnings(ledger);
+    expect(warnings).toContainEqual(expect.objectContaining({ code: "DROP_WITHOUT_PASS" }));
+    // The threw-drop has no provider, which the report flags too.
+    expect(warnings).toContainEqual(expect.objectContaining({ code: "UNMATCHED_DROP" }));
+  });
+
+  it("a drop that follows a pass to the dropper warns nothing", () => {
+    const payload = syntheticPayload(
+      [
+        {
+          offense: ["Ann", "Bo"],
+          defense: ["Zed"],
+          events: [
+            { type: "PASS", firstActor: "Ann", secondActor: "Bo" },
+            { type: "DROP", firstActor: "Bo", secondActor: null },
+          ],
+        },
+      ],
+      { Ann: statLine(-1000), Bo: statLine(-4000), Zed: statLine(0) },
+    );
+    const ledger = buildSalaryLedger(payload);
+    expect(salaryWarnings(ledger)).toEqual([]);
+  });
+
+  it("a drop that follows a pass to somebody else warns DROP_WITHOUT_PASS", () => {
+    const payload = syntheticPayload(
+      [
+        {
+          offense: ["Ann", "Bo", "Cy"],
+          defense: ["Zed"],
+          events: [
+            { type: "PASS", firstActor: "Ann", secondActor: "Bo" },
+            { type: "DROP", firstActor: "Cy", secondActor: null },
+          ],
+        },
+      ],
+      { Ann: statLine(-500), Bo: statLine(500), Cy: statLine(-4000), Zed: statLine(0) },
+    );
+    const ledger = buildSalaryLedger(payload);
+    expect(salaryWarnings(ledger)).toEqual([
+      expect.objectContaining({ code: "DROP_WITHOUT_PASS" }),
+    ]);
   });
 
   it("a POINT on the offensive line yields +10,000 goal and +1,000 hold per offensive-line player", () => {
@@ -419,6 +554,9 @@ describe("buildSalaryLedger: synthetic points", () => {
   });
 
   it("two PASSes immediately before a POINT without two consecutive PASSes produce no second assist", () => {
+    // The leading DROP has no preceding event, so its threw-drop has no
+    // provider: the drop itself still applies, and the unattributed
+    // threw-drop is surfaced.
     const payload = syntheticPayload(
       [
         {
@@ -430,12 +568,18 @@ describe("buildSalaryLedger: synthetic points", () => {
           ],
         },
       ],
-      { Ann: statLine(500), Bo: statLine(500), Dee: statLine(0) },
+      { Ann: statLine(-3500), Bo: statLine(500), Dee: statLine(0) },
     );
     const ledger = buildSalaryLedger(payload);
     const rules = ledger.points[0].playerSalaries.flatMap((s) => s.components.map((c) => c.ruleName));
     expect(rules).not.toContain("SECOND_ASSIST");
-    expect(salaryWarnings(ledger)).toEqual([expect.objectContaining({ code: "UNMATCHED_DROP" })]);
+    expect(totalFor(ledger, "Ann")).toBe(-3500);
+    // The leading drop is naked, so it is reported twice over: once as the
+    // anomaly, once as a threw-drop with no provider.
+    expect(salaryWarnings(ledger)).toEqual([
+      expect.objectContaining({ code: "DROP_WITHOUT_PASS" }),
+      expect.objectContaining({ code: "UNMATCHED_DROP" }),
+    ]);
   });
 });
 

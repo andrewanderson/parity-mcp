@@ -1,4 +1,5 @@
 import type {
+  EventType,
   GamePayload,
   QualityWarning,
   RawPlayerRef,
@@ -75,6 +76,36 @@ function identityKey(raw: RawPlayerRef): string {
   return normalizePlayerRef(raw).name.toLowerCase();
 }
 
+/**
+ * Whether a drop is the player's own: the event right before it is a pass to
+ * that player.
+ */
+function dropFollowsPassToDropper(
+  prev: { type: EventType; firstActor: string | null; secondActor: string | null } | null,
+  dropper: string,
+): boolean {
+  if (prev === null || prev.type !== "PASS" || prev.secondActor === null) return false;
+  return identityKey(prev.secondActor) === identityKey(dropper);
+}
+
+/**
+ * The report of a drop that no pass set up. The wording is identical in the
+ * salary and point-stats engines, so a reader comparing the two never has to
+ * normalise either.
+ */
+function dropWithoutPassMessage(
+  pointNumber: number,
+  eventIndex: number,
+  dropper: string,
+  prev: { type: EventType; firstActor: string | null } | null,
+): string {
+  const before =
+    prev === null
+      ? "nothing before it"
+      : `preceded by ${prev.type} ${prev.firstActor ?? "(no actor)"}`;
+  return `Point ${pointNumber} event ${eventIndex}: DROP by ${dropper} with no pass before it (${before}).`;
+}
+
 /** Per-point accumulating bucket for one player identity. */
 type PointBucket = {
   name: string;
@@ -90,6 +121,10 @@ type PointBucket = {
  * Every stats player receives a total, and every recorded line player and
  * event actor receives a per-point entry. Event actors outside the recorded
  * lines earn event-specific salary only, never line-specific salary.
+ * A DROP docks its dropper, and the threw-drop docks the first actor of the
+ * immediately preceding event, whatever its type: the thrower of a dropped
+ * pass, the defender whose blocked disc was then dropped, or the first
+ * dropper of a chained drop.
  * The input payload is never mutated.
  */
 export function buildSalaryLedger(payload: GamePayload): SalaryLedger {
@@ -267,25 +302,46 @@ export function buildSalaryLedger(payload: GamePayload): SalaryLedger {
           }
           break;
         case "DROP": {
-          // Drop is paired with the preceding PASS when that PASS's receiver is the dropper.
+          // Every DROP event docks the dropper. The threw-drop docks the
+          // first actor of the immediately preceding event, whatever its
+          // type: the thrower of a dropped pass, the defender whose blocked
+          // disc was then dropped, or the first dropper of a chained drop.
+          // Verified against the live API's pay and stat rows (league 25,
+          // games 32e9486f and 31875fed), where the blocked-then-dropped and
+          // double-drop sequences pay exactly this way.
           const dropper = event.firstActor;
-          const prev = i > 0 && events[i - 1].type === "PASS" ? events[i - 1] : null;
-          if (
-            dropper !== null &&
-            prev !== null &&
-            prev.firstActor !== null &&
-            prev.secondActor !== null &&
-            identityKey(prev.secondActor) === identityKey(dropper)
-          ) {
-            add(prev.firstActor, "THREW_DROP", i - 1);
-            add(dropper, "DROP", i);
-          } else {
+          const prev = i > 0 ? events[i - 1] : null;
+          const provider = prev !== null ? prev.firstActor : null;
+          if (dropper === null) {
             warnings.push({
               code: "UNMATCHED_DROP",
-              message: `Point ${point.pointNumber} has a DROP at event ${i} not paired with the receiver of the preceding PASS.`,
+              message: `Point ${point.pointNumber} has a DROP at event ${i} with no actor; no drop salary applied.`,
               pointNumber: point.pointNumber,
-              player: dropper ?? undefined,
             });
+          } else {
+            // A drop belongs to the player who caught a pass and lost it. A
+            // drop with no pass before it (after a block, after another
+            // drop, or naked) is reported: the API pays it as a drop either
+            // way, so the anomaly is invisible in the numbers.
+            if (!dropFollowsPassToDropper(prev, dropper)) {
+              warnings.push({
+                code: "DROP_WITHOUT_PASS",
+                message: dropWithoutPassMessage(point.pointNumber, i, dropper, prev),
+                pointNumber: point.pointNumber,
+                player: dropper,
+              });
+            }
+            add(dropper, "DROP", i);
+            if (provider !== null) {
+              add(provider, "THREW_DROP", i - 1);
+            } else {
+              warnings.push({
+                code: "UNMATCHED_DROP",
+                message: `Point ${point.pointNumber} has a DROP at event ${i} with no preceding event actor; no threw-drop applied.`,
+                pointNumber: point.pointNumber,
+                player: dropper,
+              });
+            }
           }
           break;
         }

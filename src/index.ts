@@ -1,4 +1,6 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createParityApiSource } from "./data/api.js";
 import { createParityServer } from "./server.js";
 
@@ -13,7 +15,10 @@ import { createParityServer } from "./server.js";
  *   Defaults to the workspace data directory.
  */
 const DEFAULT_PARITY_API_URL = "https://parity.kevinhughes27.workers.dev";
-const DEFAULT_PARITY_DATA_DIR = "D:\\Code\\parity-data";
+// Resolve the shared Parity data directory as a sibling of this project so
+// the whole D:\Code\Parity tree can move as a unit.
+const PROJECT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const DEFAULT_PARITY_DATA_DIR = resolve(PROJECT_ROOT, "../parity-data");
 
 function main(): Promise<void> {
   const source = createParityApiSource({

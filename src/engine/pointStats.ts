@@ -1,4 +1,5 @@
 import type {
+  EventType,
   GamePayload,
   QualityWarning,
   RawPlayerRef,
@@ -35,8 +36,9 @@ export type PointStats = {
 
 /**
  * The canonical per-point stat derivation of a game. Warnings are explicit:
- * an event that should attribute a stat but has no actor, or a drop that
- * pairs with no preceding pass, is surfaced, never repaired silently.
+ * an event that should attribute a stat but has no actor, or a drop whose
+ * threw-drop has no preceding event actor, is surfaced, never repaired
+ * silently.
  */
 export type PointStatsPayload = {
   points: PointStats[];
@@ -48,6 +50,36 @@ export type PointStatsPayload = {
 /** Case-insensitive identity key over a raw ref, matching the normalize layer. */
 function identityKey(raw: RawPlayerRef): string {
   return normalizePlayerRef(raw).name.toLowerCase();
+}
+
+/**
+ * Whether a drop is the player's own: the event right before it is a pass to
+ * that player.
+ */
+function dropFollowsPassToDropper(
+  prev: { type: EventType; firstActor: string | null; secondActor: string | null } | null,
+  dropper: string,
+): boolean {
+  if (prev === null || prev.type !== "PASS" || prev.secondActor === null) return false;
+  return identityKey(prev.secondActor) === identityKey(dropper);
+}
+
+/**
+ * The report of a drop that no pass set up. The wording is identical in the
+ * salary and point-stats engines, so a reader comparing the two never has to
+ * normalise either.
+ */
+function dropWithoutPassMessage(
+  pointNumber: number,
+  eventIndex: number,
+  dropper: string,
+  prev: { type: EventType; firstActor: string | null } | null,
+): string {
+  const before =
+    prev === null
+      ? "nothing before it"
+      : `preceded by ${prev.type} ${prev.firstActor ?? "(no actor)"}`;
+  return `Point ${pointNumber} event ${eventIndex}: DROP by ${dropper} with no pass before it (${before}).`;
 }
 
 /** An all-zero count set for a fresh bucket. */
@@ -93,8 +125,9 @@ type PointBucket = {
  * point's event stream: PULL awards pulls, PASS awards completions and catches
  * (and assists when the receiver scores next, nothing when the receiver drops
  * next), POINT awards goals and second assists, DEFENSE awards d_blocks,
- * THROWAWAY awards throw_aways, and DROP pairs with the preceding pass to
- * award threw_drops and drops (an unpaired drop is an explicit warning).
+ * THROWAWAY awards throw_aways, and DROP counts the dropper's drop while the
+ * first actor of the preceding event takes the threw_drop (a drop with no
+ * preceding event actor is an explicit warning).
  * Identity is case-insensitive with terminal `(S)` stripping, so casing
  * variants such as `Nadine Cann` vs `Nadine cann` merge into one player.
  * Every recorded line player and event actor receives a per-point entry, with
@@ -240,27 +273,45 @@ export function buildPointStats(payload: GamePayload): PointStatsPayload {
           bucketFor(event.firstActor).counts.throw_aways += 1;
           break;
         case "DROP": {
-          // A drop pairs with the preceding PASS when that PASS's receiver is
-          // the dropper; anything else is an unmatched drop.
+          // Every DROP event counts the dropper's drop. The threw-drop goes
+          // to the first actor of the immediately preceding event, whatever
+          // its type: the thrower of a dropped pass, the defender whose
+          // blocked disc was then dropped, or the first dropper of a chained
+          // drop. This is the salary engine's rule, copied deliberately so
+          // the two engines cannot drift.
           const dropper = event.firstActor;
           const prev = i > 0 ? events[i - 1] : null;
-          if (
-            dropper !== null &&
-            prev !== null &&
-            prev.type === "PASS" &&
-            prev.firstActor !== null &&
-            prev.secondActor !== null &&
-            identityKey(prev.secondActor) === identityKey(dropper)
-          ) {
-            bucketFor(prev.firstActor).counts.threw_drops += 1;
-            bucketFor(dropper).counts.drops += 1;
-          } else {
+          const provider = prev !== null ? prev.firstActor : null;
+          if (dropper === null) {
             warnings.push({
               code: "UNMATCHED_DROP",
-              message: `Point ${point.pointNumber} has a DROP at event ${i} not paired with the receiver of the preceding PASS.`,
+              message: `Point ${point.pointNumber} has a DROP at event ${i} with no actor; no drop stats applied.`,
               pointNumber: point.pointNumber,
-              player: dropper ?? undefined,
             });
+          } else {
+            // A drop belongs to the player who caught a pass and lost it. A
+            // drop with no pass before it (after a block, after another
+            // drop, or naked) is reported: the API counts it as a drop
+            // either way, so the anomaly is invisible in the numbers.
+            if (!dropFollowsPassToDropper(prev, dropper)) {
+              warnings.push({
+                code: "DROP_WITHOUT_PASS",
+                message: dropWithoutPassMessage(point.pointNumber, i, dropper, prev),
+                pointNumber: point.pointNumber,
+                player: dropper,
+              });
+            }
+            bucketFor(dropper).counts.drops += 1;
+            if (provider !== null) {
+              bucketFor(provider).counts.threw_drops += 1;
+            } else {
+              warnings.push({
+                code: "UNMATCHED_DROP",
+                message: `Point ${point.pointNumber} has a DROP at event ${i} with no preceding event actor; no threw-drop applied.`,
+                pointNumber: point.pointNumber,
+                player: dropper,
+              });
+            }
           }
           break;
         }

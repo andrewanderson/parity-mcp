@@ -150,12 +150,12 @@ describe("buildPointStats: synthetic points", () => {
     expect(result.warnings).toEqual([]);
   });
 
-  it("a PASS with a null thrower followed by a DROP by the receiver awards nothing and warns on both events", () => {
-    // The PASS has no thrower, so it awards nothing. The DROP cannot pair:
-    // its only candidate thrower is null, so the dropper gets no drops and
-    // the drop is reported unmatched. The pairing condition is the salary
-    // engine's four-part condition, copied deliberately so the two engines
-    // cannot drift.
+  it("a PASS with a null thrower followed by a DROP by the receiver awards the drop but no threw-drop, and warns on both events", () => {
+    // The PASS has no thrower, so it awards nothing. The DROP's threw-drop
+    // has no provider (the preceding event's actor is null), so the drop
+    // itself still counts and the unattributed threw-drop is reported. The
+    // provider condition is the salary engine's, copied deliberately so the
+    // two engines cannot drift.
     const result = buildPointStats(
       makePayload([
         makePoint(1, ["Ann"], ["Bea"], [
@@ -168,7 +168,7 @@ describe("buildPointStats: synthetic points", () => {
     const bea = playerOf(result, 1, "Bea");
     expect(ann.counts.completions).toBe(0);
     expect(bea.counts.catches).toBe(0);
-    expect(bea.counts.drops).toBe(0);
+    expect(bea.counts.drops).toBe(1);
     expect(ann.counts.threw_drops).toBe(0);
     expect(warningCodes(result)).toContain("POINT_STATS_MISSING_EVENT_ACTOR");
     expect(warningCodes(result)).toContain("UNMATCHED_DROP");
@@ -235,15 +235,74 @@ describe("buildPointStats: synthetic points", () => {
     expect(warningCodes(result)).toContain("POINT_STATS_MISSING_EVENT_ACTOR");
   });
 
-  it("an unmatched DROP awards nothing and warns UNMATCHED_DROP", () => {
+  it("a DROP with no preceding event actor counts the drop, awards no threw-drop, and warns", () => {
     const result = buildPointStats(
       makePayload([
         makePoint(1, ["Ann"], ["Bea"], [makeEvent("DROP", "Bea", null)]),
       ]),
     );
     expect(warningCodes(result)).toContain("UNMATCHED_DROP");
-    expect(playerOf(result, 1, "Bea").counts.drops).toBe(0);
+    expect(warningCodes(result)).toContain("DROP_WITHOUT_PASS");
+    expect(playerOf(result, 1, "Bea").counts.drops).toBe(1);
     expect(playerOf(result, 1, "Ann").counts.threw_drops).toBe(0);
+  });
+
+  it("a drop right after a DEFENSE counts the defender's threw-drop and the dropper's drop", () => {
+    const result = buildPointStats(
+      makePayload([
+        makePoint(1, ["Ann", "Bo"], ["Zed", "Dee"], [
+          makeEvent("DEFENSE", "Zed", null),
+          makeEvent("DROP", "Bo", null),
+        ]),
+      ]),
+    );
+    expect(playerOf(result, 1, "Zed").counts.threw_drops).toBe(1);
+    expect(playerOf(result, 1, "Bo").counts.drops).toBe(1);
+    expect(warningCodes(result)).toContain("DROP_WITHOUT_PASS");
+  });
+
+  it("a chained drop counts the first dropper's threw-drop and the second dropper's drop", () => {
+    const result = buildPointStats(
+      makePayload([
+        makePoint(1, ["Ann", "Bo", "Cy"], ["Zed"], [
+          makeEvent("PASS", "Ann", "Bo"),
+          makeEvent("DROP", "Bo", null),
+          makeEvent("DROP", "Cy", null),
+        ]),
+      ]),
+    );
+    expect(playerOf(result, 1, "Ann").counts.threw_drops).toBe(1);
+    expect(playerOf(result, 1, "Bo").counts.drops).toBe(1);
+    expect(playerOf(result, 1, "Bo").counts.threw_drops).toBe(1);
+    expect(playerOf(result, 1, "Cy").counts.drops).toBe(1);
+    // Only the second drop is the anomaly: the first followed a pass to its
+    // dropper.
+    expect(warningCodes(result)).toEqual(["DROP_WITHOUT_PASS"]);
+  });
+
+  it("a drop that follows a pass to the dropper warns nothing", () => {
+    const result = buildPointStats(
+      makePayload([
+        makePoint(1, ["Ann", "Bo"], ["Zed"], [
+          makeEvent("PASS", "Ann", "Bo"),
+          makeEvent("DROP", "Bo", null),
+        ]),
+      ]),
+    );
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("a drop that follows a pass to somebody else warns DROP_WITHOUT_PASS", () => {
+    const result = buildPointStats(
+      makePayload([
+        makePoint(1, ["Ann", "Bo", "Cy"], ["Zed"], [
+          makeEvent("PASS", "Ann", "Bo"),
+          makeEvent("DROP", "Cy", null),
+        ]),
+      ]),
+    );
+    expect(playerOf(result, 1, "Cy").counts.drops).toBe(1);
+    expect(warningCodes(result)).toEqual(["DROP_WITHOUT_PASS"]);
   });
 
   it("a PASS with a null secondActor awards no completion or catch and does not throw", () => {
