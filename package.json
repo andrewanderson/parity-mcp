@@ -1,7 +1,7 @@
 {
   "name": "parity-mcp",
   "version": "0.1.0",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/lib.js",
   "types": "./dist/lib.d.ts",
