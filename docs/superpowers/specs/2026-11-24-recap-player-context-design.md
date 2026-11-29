@@ -1,7 +1,7 @@
 # Design: Recap player context (substitutes, trade debuts, former-team matchups)
 
 Date: 2026-11-24
-Status: draft, builder check complete, pending approval
+Status: implemented (see docs/spec.md for the surrounding system)
 
 **Resolved decision: team identity across a rename.** The season-24 fixture
 shows `Team Des (Des)` (weeks 1-2) becoming `Swing Break (Des)` (weeks 3-6).
