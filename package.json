@@ -42,6 +42,10 @@
       "types": "./dist/data/normalize.d.ts",
       "default": "./dist/data/normalize.js"
     },
+    "./data/identity": {
+      "types": "./dist/data/identity.d.ts",
+      "default": "./dist/data/identity.js"
+    },
     "./domain/types": {
       "types": "./dist/domain/types.d.ts",
       "default": "./dist/domain/types.js"
