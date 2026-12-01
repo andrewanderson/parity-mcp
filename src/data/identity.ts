@@ -70,14 +70,14 @@ export function parsePlayerIdentities(raw: unknown): PlayerIdentityMap {
   return identities;
 }
 
-/** The project root holding the built module, so the sibling data tree moves with it. */
+/** The project root that owns this module's source or build tree. */
 function projectRoot(): string {
-  return dirname(dirname(fileURLToPath(import.meta.url)));
+  return dirname(fileURLToPath(import.meta.url));
 }
 
 /** The default overlay path beside the parity-mcp project. */
 export function defaultPlayerIdentitiesPath(): string {
-  const dataDir = process.env.PARITY_DATA_DIR ?? resolve(projectRoot(), "../parity-data");
+  const dataDir = process.env.PARITY_DATA_DIR ?? resolve(projectRoot(), "../../../parity-data");
   return resolve(dataDir, "player-identities.json");
 }
 

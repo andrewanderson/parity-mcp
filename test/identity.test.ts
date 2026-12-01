@@ -109,6 +109,8 @@ describe("loadPlayerIdentities", () => {
   });
 
   it("names the shared data file in the default path", () => {
-    expect(defaultPlayerIdentitiesPath()).toMatch(/player-identities\.json$/);
+    expect(defaultPlayerIdentitiesPath()).toBe(
+      path.resolve(process.cwd(), "../parity-data", "player-identities.json"),
+    );
   });
 });
