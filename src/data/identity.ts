@@ -85,3 +85,57 @@ export function defaultPlayerIdentitiesPath(): string {
 export function loadPlayerIdentities(path: string = defaultPlayerIdentitiesPath()): PlayerIdentityMap {
   return parsePlayerIdentities(JSON.parse(readFileSync(path, "utf8")));
 }
+
+/**
+ * The team overlay: the same idea as the player overlay, for team names. A
+ * team's captain is the identity a season is built around, but a team can
+ * change captain mid-season, which no mechanical rule can see. Confirmed
+ * merges live here, scoped to one league.
+ */
+export type TeamIdentityMap = ReadonlyMap<string, string>;
+
+const teamEntry = z.object({
+  league: z.number().int().min(1),
+  canonical: z.string().min(1),
+  aliases: z.array(z.string()).optional().default([]),
+});
+
+const teamFile = z.object({
+  version: z.literal(1),
+  teams: z.array(teamEntry),
+});
+
+/** One overlay key: the league and the exact stored team name. */
+export function teamIdentityKey(league: number, name: string): string {
+  return `${league}:${name}`;
+}
+
+/** Parse and index the shared team identity overlay. */
+export function parseTeamIdentities(raw: unknown): TeamIdentityMap {
+  const file = teamFile.parse(raw);
+  const teams = new Map<string, string>();
+  const add = (key: string, canonical: string): void => {
+    if (teams.has(key)) {
+      throw new Error(`duplicate team identity key: ${key}`);
+    }
+    teams.set(key, canonical);
+  };
+  for (const entry of file.teams) {
+    add(teamIdentityKey(entry.league, entry.canonical), entry.canonical);
+    for (const alias of entry.aliases) {
+      add(teamIdentityKey(entry.league, alias), entry.canonical);
+    }
+  }
+  return teams;
+}
+
+/** The default team overlay path beside the parity-mcp project. */
+export function defaultTeamIdentitiesPath(): string {
+  const dataDir = process.env.PARITY_DATA_DIR ?? resolve(projectRoot(), "../../../parity-data");
+  return resolve(dataDir, "team-identities.json");
+}
+
+/** Load and parse the team overlay, defaulting to the shared data tree. */
+export function loadTeamIdentities(path: string = defaultTeamIdentitiesPath()): TeamIdentityMap {
+  return parseTeamIdentities(JSON.parse(readFileSync(path, "utf8")));
+}

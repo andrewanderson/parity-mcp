@@ -4,8 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   defaultPlayerIdentitiesPath,
+  defaultTeamIdentitiesPath,
   loadPlayerIdentities,
+  loadTeamIdentities,
   parsePlayerIdentities,
+  parseTeamIdentities,
 } from "../src/data/identity.js";
 
 const tmpDirs: string[] = [];
@@ -111,6 +114,67 @@ describe("loadPlayerIdentities", () => {
   it("names the shared data file in the default path", () => {
     expect(defaultPlayerIdentitiesPath()).toBe(
       path.resolve(process.cwd(), "../parity-data", "player-identities.json"),
+    );
+  });
+});
+
+const TEAM_VALID = {
+  version: 1,
+  teams: [
+    {
+      league: 23,
+      canonical: "bop it! (Ben)",
+      aliases: ["Mop it! (Moose)"],
+    },
+  ],
+};
+
+describe("parseTeamIdentities", () => {
+  it("scopes every alias and canonical to its league", () => {
+    const teams = parseTeamIdentities(TEAM_VALID);
+    expect(teams.get("23:bop it! (Ben)")).toBe("bop it! (Ben)");
+    expect(teams.get("23:Mop it! (Moose)")).toBe("bop it! (Ben)");
+  });
+
+  it("does not leak an alias into another league", () => {
+    const teams = parseTeamIdentities(TEAM_VALID);
+    expect(teams.get("24:Mop it! (Moose)")).toBeUndefined();
+  });
+
+  it("rejects a bad version", () => {
+    expect(() => parseTeamIdentities({ version: 2, teams: [] })).toThrow(/version/);
+  });
+
+  it("rejects duplicate keys across entries", () => {
+    expect(() =>
+      parseTeamIdentities({
+        version: 1,
+        teams: [
+          { league: 23, canonical: "One (A)" },
+          { league: 23, canonical: "Two (B)", aliases: ["One (A)"] },
+        ],
+      }),
+    ).toThrow(/duplicate/i);
+  });
+
+  it("rejects missing leagues", () => {
+    expect(() => parseTeamIdentities({ version: 1, teams: [{ canonical: "One (A)" }] })).toThrow(/league/);
+  });
+});
+
+describe("loadTeamIdentities", () => {
+  it("reads and parses a file at the given path", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "parity-identity-"));
+    tmpDirs.push(dir);
+    const file = path.join(dir, "team-identities.json");
+    await writeFile(file, JSON.stringify(TEAM_VALID), "utf8");
+    const teams = loadTeamIdentities(file);
+    expect(teams.get("23:Mop it! (Moose)")).toBe("bop it! (Ben)");
+  });
+
+  it("names the shared data file in the default path", () => {
+    expect(defaultTeamIdentitiesPath()).toBe(
+      path.resolve(process.cwd(), "../parity-data", "team-identities.json"),
     );
   });
 });
